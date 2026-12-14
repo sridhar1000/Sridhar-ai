@@ -43,12 +43,11 @@ main{width:min(920px,100%);margin:0 auto;padding:18px 14px calc(28px + env(safe-
         <div class="field"><label for="language">Reply language</label>
           <select id="language"><option value="auto" selected>Auto — match my message</option><option value="ta">தமிழ் (Tamil)</option><option value="en">English</option></select>
         </div>
-        <div class="field"><label for="apiKey" id="keyLabel">Groq API key</label><div class="key-row"><input id="apiKey" type="password" placeholder="Paste your Groq API key" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Selected provider API key"><button type="button" id="showKey" class="btn secondary" aria-label="Show or hide API key">Show</button></div></div>
+        <div class="field"><label>Server connection</label><p id="serverStatus" role="status" aria-live="polite">Checking server configuration…</p></div>
         <div class="field"><label for="voiceLanguage">Voice input language</label><select id="voiceLanguage"><option value="ta-IN">தமிழ் · ta-IN</option><option value="en-IN" selected>English (India) · en-IN</option><option value="en-US">English (US) · en-US</option></select></div>
       </div>
-      <div class="btn-row"><button type="button" id="useKey" class="btn">Use key for this session</button><button type="button" id="forgetKey" class="btn ghost">Forget key</button></div>
       <label class="toggle-line"><input type="checkbox" id="autoSpeak"> Read AI replies aloud automatically</label>
-      <p class="helper">Gemini and Groq keys are kept only in this page's memory and are not saved in browser storage. Choose a provider, paste its key, then press “Use key for this session”. A single HTML file cannot protect a key on a public website; use a secure backend before publishing. Model availability, free tiers, rate limits and charges depend on each provider account.</p>
+      <p class="helper">Provider API keys are configured on the server and are never sent to your browser. Set <code>GROQ_API_KEY</code> and/or <code>GEMINI_API_KEY</code> in the server environment. Model availability, free tiers, rate limits and charges depend on each provider account.</p>
     </div>
   </section>
 
@@ -72,8 +71,7 @@ main{width:min(920px,100%);margin:0 auto;padding:18px 14px calc(28px + env(safe-
   const $ = (id) => document.getElementById(id);
   const DEFAULT_MODELS = { groq: 'openai/gpt-oss-20b', gemini: 'gemini-3.8-flash' };
   const SYSTEM_PROMPT = 'You are SRIDHAR AI, a capable, friendly personal AI assistant. Be useful, accurate, practical, and clear. Match the user’s language unless a specific reply language is selected. For Tamil, use natural Tamil and keep technical terms clear. For English, use plain English. Explain uncertainty honestly; do not invent facts, sources, live data, or actions. For coding requests, provide working examples with brief instructions. Do not claim you can control the user’s device or access live internet unless a tool actually provides that ability. Format answers for readability.';
-  let apiKey = '';
-  const sessionKeys = { groq: '', gemini: '' };
+  let configuredProviders = {};
   let activeProvider = 'groq';
   let conversation = [];
   let lastReply = '';
@@ -193,54 +191,30 @@ main{width:min(920px,100%);margin:0 auto;padding:18px 14px calc(28px + env(safe-
 
   function switchProvider(provider) {
     if (provider !== 'groq' && provider !== 'gemini') provider = 'groq';
-    sessionKeys[activeProvider] = $('apiKey').value.trim() || sessionKeys[activeProvider];
     activeProvider = provider;
-    apiKey = sessionKeys[provider] || '';
-    $('apiKey').value = apiKey;
-    $('apiKey').type = 'password'; $('showKey').textContent = 'Show';
-    $('keyLabel').textContent = provider === 'gemini' ? 'Google Gemini API key' : 'Groq API key';
-    $('apiKey').placeholder = provider === 'gemini' ? 'Paste your Gemini API key' : 'Paste your Groq API key';
     populateModels(provider);
-    setStatus(provider.toUpperCase() + (apiKey ? ' KEY READY' : ' SELECTED'));
+    setStatus(provider.toUpperCase() + (configuredProviders[provider] ? ' READY' : ' NOT CONFIGURED'), configuredProviders[provider] ? 'ready' : 'error');
   }
 
   async function callAI(userMessage, signal) {
-    if (!apiKey) throw new Error('Paste your ' + (activeProvider === 'gemini' ? 'Gemini' : 'Groq') + ' API key in Assistant settings and press “Use key for this session”.');
+    if (!configuredProviders[activeProvider]) throw new Error((activeProvider === 'gemini' ? 'Gemini' : 'Groq') + ' is not configured on the server. Set its API key in the server environment.');
     const model = $('model').value || DEFAULT_MODELS[activeProvider];
-    if (activeProvider === 'gemini') {
-      const contents = conversation.slice(-24).map(item => ({
-        role: item.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: item.content }]
-      })).concat([{ role: 'user', parts: [{ text: userMessage }] }]);
-      const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-        body: JSON.stringify({ systemInstruction: { parts: [{ text: getInstruction() }] }, contents, generationConfig: { maxOutputTokens: 4096 } }), signal
-      });
-      let data = {}; try { data = await response.json(); } catch (_) {}
-      if (!response.ok) throw new Error(explainApiError('gemini', response.status, data));
-      const candidate = (data.candidates || []).find(c => c && c.content && Array.isArray(c.content.parts));
-      const answer = candidate ? candidate.content.parts.map(part => typeof part.text === 'string' ? part.text : '').join('\n').trim() : '';
-      if (!answer) throw new Error(data.promptFeedback && data.promptFeedback.blockReason ? 'Gemini blocked this prompt. Try rephrasing it.' : 'Gemini returned no text. Try again.');
-      return answer;
-    }
-    const messages = [{ role: 'system', content: getInstruction() }]
-      .concat(conversation.slice(-24))
+    const messages = conversation.slice(-24)
       .concat([{ role: 'user', content: userMessage }]);
-    const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
-      body: JSON.stringify({ model, messages, temperature: 0.7, max_completion_tokens: 2048 }), signal
+    const response = await fetch('/api/chat', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: activeProvider, model, instruction: getInstruction(), messages }), signal
     });
     let data = {}; try { data = await response.json(); } catch (_) {}
-    if (!response.ok) throw new Error(explainApiError('groq', response.status, data));
-    const answer = data && data.choices && data.choices[0] && data.choices[0].message ? String(data.choices[0].message.content || '').trim() : '';
-    if (!answer) throw new Error('Groq returned no text. Try again or select another model.');
-    return answer;
+    if (!response.ok) throw new Error(data && data.error && data.error.message ? data.error.message : explainApiError(activeProvider, response.status, data));
+    if (!data || typeof data.answer !== 'string' || !data.answer.trim()) throw new Error('The server returned no answer. Try again.');
+    return data.answer.trim();
   }
 
   async function sendMessage(raw) {
     const message = String(raw || '').trim();
     if (!message || isSending) return;
-    if (!apiKey) { setStatus('API KEY NEEDED', 'error'); addMessage('ai', 'To use the live ' + (activeProvider === 'gemini' ? 'Gemini' : 'Groq') + ' model, enter that provider’s API key in Assistant settings and press “Use key for this session”. This page does not save your key.'); return; }
+    if (!configuredProviders[activeProvider]) { setStatus('PROVIDER NOT CONFIGURED', 'error'); addMessage('ai', (activeProvider === 'gemini' ? 'Gemini' : 'Groq') + ' is not configured on the server. Ask the server administrator to set its API key.'); return; }
     isSending = true;
     $('send').disabled = true;
     $('message').value = '';
@@ -320,15 +294,6 @@ main{width:min(920px,100%);margin:0 auto;padding:18px 14px calc(28px + env(safe-
     if (!isSending) setStatus('STOPPED');
   });
   $('provider').addEventListener('change', () => switchProvider($('provider').value));
-  $('useKey').addEventListener('click', () => {
-    const candidate = $('apiKey').value.trim();
-    if (!candidate) { apiKey = ''; sessionKeys[activeProvider] = ''; setStatus('ENTER ' + activeProvider.toUpperCase() + ' KEY FIRST', 'error'); return; }
-    apiKey = candidate; sessionKeys[activeProvider] = candidate; setStatus(activeProvider.toUpperCase() + ' KEY SET FOR THIS SESSION');
-  });
-  $('forgetKey').addEventListener('click', () => { apiKey = ''; sessionKeys[activeProvider] = ''; $('apiKey').value = ''; setStatus(activeProvider.toUpperCase() + ' KEY FORGOTTEN'); });
-  $('showKey').addEventListener('click', () => {
-    const field = $('apiKey'); const reveal = field.type === 'password'; field.type = reveal ? 'text' : 'password'; $('showKey').textContent = reveal ? 'Hide' : 'Show';
-  });
   $('toggleSettings').addEventListener('click', () => {
     settingsVisible = !settingsVisible; $('settingsBody').classList.toggle('hidden', !settingsVisible); $('toggleSettings').textContent = settingsVisible ? 'Hide' : 'Show'; $('toggleSettings').setAttribute('aria-expanded', String(settingsVisible));
   });
@@ -351,8 +316,19 @@ main{width:min(920px,100%);margin:0 auto;padding:18px 14px calc(28px + env(safe-
     const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'SRIDHAR_AI_conversation.txt'; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url); setStatus('CHAT EXPORTED');
   });
 
-  // Keep the default model label and current model in sync with the selected Groq model.
-  $('model').value = DEFAULT_MODEL;
+  fetch('/api/config').then(response => {
+    if (!response.ok) throw new Error('Server configuration could not be loaded.');
+    return response.json();
+  }).then(config => {
+    configuredProviders = config.providers || {};
+    const available = Object.entries(configuredProviders).filter(([, enabled]) => enabled).map(([provider]) => provider);
+    $('serverStatus').textContent = available.length ? 'Connected · ' + available.map(provider => provider === 'gemini' ? 'Gemini' : 'Groq').join(' and ') + ' configured' : 'Connected · no AI providers configured';
+    if (!configuredProviders[$('provider').value] && configuredProviders.gemini) $('provider').value = 'gemini';
+    switchProvider($('provider').value);
+  }).catch(() => {
+    $('serverStatus').textContent = 'Server unavailable · start the app with npm start';
+    setStatus('SERVER UNAVAILABLE', 'error');
+  });
 })();
 </script>
 </body>
