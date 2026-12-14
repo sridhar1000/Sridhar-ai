@@ -1,0 +1,12 @@
+{
+  "name": "sridhar-ai",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SRIDHAR AI chat app with a server-side Gemini and Groq API proxy",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
